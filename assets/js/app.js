@@ -28,6 +28,7 @@
   var smsTimer = null;
   var commentState = { recipeId: null, sort: "hot", page: 1, replyTo: null };
   var aiState = { open: false, busy: false, messages: [] };
+  var videoState = { playing: "" };
 
   /* ---------------- 工具 ---------------- */
 
@@ -243,6 +244,7 @@
       ? '<img class="art-img" src="' + esc(r.imageThumb) + '" alt="' + esc(r.name) + '" loading="lazy" onload="this.classList.add(\'loaded\')" onerror="this.classList.add(\'failed\')">'
       : "";
     var vcount = Store.variantCount(r.id);
+    var vidcount = Store.videoCount(r.id);
     return '<article class="card" data-id="' + r.id + '">' +
       '<div class="card-art" style="' + grad(r.color) + '" data-action="open-recipe" data-id="' + r.id + '">' +
         img +
@@ -256,6 +258,7 @@
         (tags ? '<div class="card-tags">' + tags + "</div>" : "") +
         '<div class="meta">' + (badge || ('<span class="badge mute">' + r.ingredients.length + " 种材料</span>")) +
           (vcount ? '<span class="badge varcount">' + vcount + " 种做法</span>" : "") +
+          (vidcount ? '<span class="badge varcount">' + vidcount + " 个视频</span>" : "") +
           (r.glass ? '<span class="mute-text">' + esc(r.glass) + "</span>" : "") +
           '<span class="mute-text">' + esc(r.author || "官方") + "</span>" +
         "</div>" + missingLine +
@@ -873,10 +876,6 @@
       return "<li><b>" + (i + 1) + "</b><span>" + esc(s) + "</span></li>";
     }).join("");
 
-    var videoHTML = r.video
-      ? '<a class="video-link" href="' + esc(r.video) + '" target="_blank" rel="noreferrer">▶ ' + esc(r.videoName || "观看教学视频") + "</a>"
-      : '<span class="mute-text">还没有视频链接</span>';
-
     view.innerHTML =
       '<a class="back" href="#/recipes">← 返回配方库</a>' +
       '<section class="detail">' +
@@ -913,7 +912,7 @@
           '<h2>需要的材料</h2><ul class="ing-list">' + ingHTML + "</ul>" +
           '<div class="tip">勾选状态来自你「我有啥」里选择的材料，去那里更新一下再回来看看。</div>' +
           "<h2>做法</h2><ol class=\"steps\">" + (stepsHTML || "<li>暂无步骤</li>") + "</ol>" +
-          "<h2>教学视频</h2><p>" + videoHTML + "</p>" +
+          videosHTML(r) +
         "</div>" +
       "</section>" +
       variantsHTML(r) +
@@ -1099,6 +1098,96 @@
     closeModal();
     toast("做法已发布，谢谢分享");
     render();
+  }
+
+  /* ---------------- 教学视频（大家推荐 + 站内播放） ---------------- */
+
+  /** 识别视频来源，能嵌入的返回 embed 地址 */
+  function videoEmbedInfo(url) {
+    var u = String(url || "").trim();
+    var m = u.match(/bilibili\.com\/video\/(BV[0-9A-Za-z]+)/i);
+    if (m) return { key: "bilibili", name: "B 站", embed: "https://player.bilibili.com/player.html?bvid=" + m[1] + "&high_quality=1&danmaku=0&autoplay=0" };
+    m = u.match(/bilibili\.com\/video\/av(\d+)/i);
+    if (m) return { key: "bilibili", name: "B 站", embed: "https://player.bilibili.com/player.html?aid=" + m[1] + "&high_quality=1&danmaku=0&autoplay=0" };
+    m = u.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([0-9A-Za-z_-]{6,})/i);
+    if (m) return { key: "youtube", name: "YouTube", embed: "https://www.youtube.com/embed/" + m[1] + "?rel=0" };
+    if (/\.(mp4|webm|ogg)(\?|#|$)/i.test(u)) return { key: "file", name: "视频文件", file: true };
+    return { key: "link", name: "外部链接" };
+  }
+
+  function videoPlayerHTML(url) {
+    var info = videoEmbedInfo(url);
+    if (info.file) {
+      return '<video class="video-native" controls preload="metadata" src="' + esc(url) + '"></video>';
+    }
+    if (info.embed) {
+      return '<iframe class="video-iframe" src="' + esc(info.embed) + '" loading="lazy" ' +
+        'allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" ' +
+        'allowfullscreen referrerpolicy="no-referrer-when-downgrade"></iframe>';
+    }
+    return "";
+  }
+
+  function videoCardHTML(v, r) {
+    var info = videoEmbedInfo(v.url);
+    var me = Store.currentUser();
+    var playing = videoState.playing === v.id;
+    var playable = !!(info.embed || info.file);
+    var canDelete = !!(me && (me.role === "admin" || v.authorId === me.id));
+    var time = v.createdAt ? " · " + timeAgo(v.createdAt) : "";
+    return '<article class="video-card' + (playing ? " playing" : "") + '">' +
+      '<div class="video-row">' +
+        '<span class="video-platform ' + info.key + '">' + esc(info.name) + "</span>" +
+        '<div class="video-main">' +
+          "<b>" + esc(v.title || "教学视频") + "</b>" +
+          '<span class="mute-text">' + esc(v.author || "官方") + time + "</span>" +
+        "</div>" +
+        '<div class="video-ops">' +
+          (playable
+            ? '<button type="button" class="btn ghost sm" data-action="video-play" data-id="' + r.id + '" data-vid="' + v.id + '">' +
+                (playing ? "收起播放器" : "页面内播放") + "</button>"
+            : '<a class="btn ghost sm" href="' + esc(v.url) + '" target="_blank" rel="noreferrer">打开原链接</a>') +
+          (playable ? '<a class="video-open" href="' + esc(v.url) + '" target="_blank" rel="noreferrer">原链接</a>' : "") +
+          (canDelete ? '<button type="button" class="c-op danger" data-action="video-delete" data-id="' + r.id + '" data-vid="' + v.id + '">删除</button>' : "") +
+        "</div>" +
+      "</div>" +
+      (playing ? '<div class="video-player">' + videoPlayerHTML(v.url) + "</div>" : "") +
+    "</article>";
+  }
+
+  function videosHTML(r) {
+    var list = Store.getVideos(r.id);
+    var me = Store.currentUser();
+    var canAdd = me && Store.can("suggestVideo");
+    return '<section class="video-section" id="videoSection">' +
+      '<div class="panel-head">' +
+        '<div><span class="kicker">教学视频 · VIDEOS</span>' +
+        '<h2>教学视频 <span class="count">' + list.length + "</span></h2></div>" +
+        (canAdd ? '<button type="button" class="chip" data-action="add-video" data-id="' + r.id + '">推荐视频</button>' : "") +
+      "</div>" +
+      '<p class="mute-text video-intro">大家推荐的教学视频都会列在这里。B 站、YouTube 和直链视频可以直接在页面里播放，其他网站会打开原链接。</p>' +
+      (list.length
+        ? '<div class="video-list">' + list.map(function (v) { return videoCardHTML(v, r); }).join("") + "</div>"
+        : '<div class="empty sm">还没有人推荐视频。' + (canAdd ? "把你觉得讲得好的视频贴进来吧。" : "登录后可以推荐。") + "</div>") +
+    "</section>";
+  }
+
+  function openVideoModal(recipeId) {
+    var me = Store.currentUser();
+    if (!me) { toast("登录后才能推荐视频"); authModal("login"); return; }
+    if (!Store.can("suggestVideo")) { toast("管理员暂时关闭了用户推荐视频"); return; }
+    var r = Store.getRecipe(recipeId);
+    if (!r) return;
+    openModal(
+      "<h2>推荐「" + esc(r.name) + "」的教学视频</h2>" +
+      '<form id="videoAddForm" class="form" data-id="' + r.id + '">' +
+        '<label class="field"><span>视频链接 *</span><input class="input" name="url" placeholder="https://www.bilibili.com/video/BV..." required></label>' +
+        '<label class="field"><span>视频标题<em class="opt">选填</em></span><input class="input" name="title" maxlength="60" placeholder="例如：B 站 · 3 分钟学会"></label>' +
+        '<p class="mute-text">支持 B 站、YouTube 和直链 mp4；B 站和 YouTube 可以直接在页面里播放。同一个链接只能推荐一次。</p>' +
+        '<div class="form-foot"><button class="btn" type="submit">发布推荐</button>' +
+        '<button type="button" class="btn ghost" data-action="close-modal">取消</button></div>' +
+      "</form>"
+    );
   }
 
   function renderCommentComposer() {
@@ -2773,16 +2862,25 @@
       }
 
       case "add-video": {
-        var rec = Store.getRecipe(id);
-        openModal(
-          "<h2>推荐 / 修改教学视频</h2>" +
-          '<form id="videoForm" class="form" data-id="' + id + '">' +
-            '<label class="field"><span>视频链接</span><input class="input" name="video" value="' + esc(rec ? rec.video : "") + '" placeholder="https://..." required></label>' +
-            '<label class="field"><span>视频标题</span><input class="input" name="videoName" value="' + esc(rec ? rec.videoName : "") + '" placeholder="例如：B 站 · 手把手教学"></label>' +
-            '<p class="mute-text">保存后所有用户都能在这个配方页看到它。</p>' +
-            '<div class="form-foot"><button class="btn" type="submit">保存</button><button type="button" class="btn ghost" data-action="close-modal">取消</button></div>' +
-          "</form>"
-        );
+        openVideoModal(id);
+        break;
+      }
+      case "video-play": {
+        var vid = el.getAttribute("data-vid");
+        videoState.playing = videoState.playing === vid ? "" : vid;
+        render();
+        setTimeout(function () {
+          var sec = document.getElementById("videoSection");
+          if (sec && sec.scrollIntoView) sec.scrollIntoView({ behavior: "smooth", block: "start" });
+        }, 30);
+        break;
+      }
+      case "video-delete": {
+        if (!confirm("确定删除这个视频推荐吗？")) break;
+        var vd = Store.deleteRecipeVideo(id, el.getAttribute("data-vid"));
+        if (!vd.ok) { toast(vd.msg); return; }
+        toast("已删除");
+        render();
         break;
       }
       case "report": {
@@ -2984,12 +3082,14 @@
       refreshAdmin();
       return;
     }
-    if (form.id === "videoForm") {
+    if (form.id === "videoAddForm") {
       var fd4 = new FormData(form);
-      var rv = Store.setRecipeVideo(form.getAttribute("data-id"), fd4.get("video"), fd4.get("videoName"));
+      var rv = Store.addRecipeVideo(form.getAttribute("data-id"), {
+        url: fd4.get("url"), title: fd4.get("title")
+      });
       if (!rv.ok) { toast(rv.msg); return; }
       closeModal();
-      toast("视频已保存，所有用户都能看到了");
+      toast("视频已推荐，大家都能看到了");
       render();
       return;
     }

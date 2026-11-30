@@ -324,6 +324,8 @@
     r.steps = r.steps || [];
     // 同一杯酒的其他做法（配方差分），老数据没有就给空数组
     if (!Array.isArray(r.variants)) r.variants = [];
+    // 大家推荐的教学视频列表
+    if (!Array.isArray(r.videos)) r.videos = [];
     // 标签：老数据没有 tags 字段时，从种子表里补
     if (!Array.isArray(r.tags)) r.tags = (window.SEED.tags || {})[r.id] || [];
     /* 配图规则：数据库里的图优先（管理员在后台换的图存在那儿），
@@ -1012,6 +1014,88 @@
   }
 
   /* ---------------- 同一杯酒的其他做法 ---------------- */
+
+  /** 某杯酒的所有教学视频：老的单个 video 字段会作为「官方推荐」排在第一条 */
+  function getVideos(recipeId) {
+    var r = getRecipe(recipeId);
+    if (!r) return [];
+    var me = currentUser();
+    var out = [];
+    if (r.video) {
+      out.push({
+        id: "legacy-video", url: r.video, title: r.videoName || "官方教学视频",
+        author: r.author || "官方", authorId: r.authorId || "u-admin", createdAt: "", legacy: true
+      });
+    }
+    (r.videos || []).forEach(function (v) {
+      if (!v || !v.url) return;
+      out.push(Object.assign({}, v));
+    });
+    return out.map(function (v) {
+      return Object.assign(v, { mine: !!(me && v.authorId === me.id) });
+    });
+  }
+
+  function videoCount(recipeId) {
+    return getVideos(recipeId).length;
+  }
+
+  /** 推荐一个教学视频：任何登录用户都可以，只要管理员没关掉这个开关 */
+  function addRecipeVideo(recipeId, data) {
+    data = data || {};
+    var me = currentUser();
+    if (!me) return { ok: false, msg: "登录后才能推荐视频" };
+    if (!state.settings.allowUserVideo && me.role !== "admin") {
+      return { ok: false, msg: "管理员暂时关闭了用户推荐视频" };
+    }
+    var r = getRecipe(recipeId);
+    if (!r) return { ok: false, msg: "配方不存在" };
+    var url = String(data.url || "").trim();
+    if (!/^https?:\/\//i.test(url)) return { ok: false, msg: "请填写以 http/https 开头的完整链接" };
+    if (url.length > 500) return { ok: false, msg: "链接太长了" };
+    var list = Array.isArray(r.videos) ? r.videos : (r.videos = []);
+    if (list.length >= 20) return { ok: false, msg: "这杯酒的视频已经够多了" };
+    if (list.some(function (v) { return v.url === url; })) return { ok: false, msg: "这个视频已经有人推荐过了" };
+    var v = {
+      id: newId("vid"),
+      url: url,
+      title: String(data.title || "").trim().slice(0, 60) || "教学视频",
+      authorId: me.id,
+      author: me.nickname || me.username,
+      createdAt: nowISO()
+    };
+    list.push(v);
+    persist();
+    cloudSync("addRecipeVideo", {
+      recipeId: recipeId, id: v.id, url: v.url, title: v.title
+    }, function (res) {
+      if (res && Array.isArray(res.videos)) { r.videos = res.videos; persist(); }
+    });
+    return { ok: true, video: v };
+  }
+
+  function deleteRecipeVideo(recipeId, videoId) {
+    var me = currentUser();
+    if (!me) return { ok: false, msg: "请先登录" };
+    var r = getRecipe(recipeId);
+    if (!r) return { ok: false, msg: "配方不存在" };
+    if (videoId === "legacy-video") {
+      if (me.role !== "admin" && r.authorId !== me.id) return { ok: false, msg: "只能删除自己发布的视频" };
+      r.video = "";
+      r.videoName = "";
+      persist();
+      cloudSync("updateRecipeFields", { id: recipeId, patch: { video: "", videoName: "" } });
+      return { ok: true };
+    }
+    var list = Array.isArray(r.videos) ? r.videos : [];
+    var v = list.filter(function (x) { return x.id === videoId; })[0];
+    if (!v) return { ok: false, msg: "这个视频不存在" };
+    if (me.role !== "admin" && v.authorId !== me.id) return { ok: false, msg: "只能删除自己推荐的视频" };
+    r.videos = list.filter(function (x) { return x.id !== videoId; });
+    persist();
+    cloudSync("deleteRecipeVideo", { recipeId: recipeId, videoId: videoId });
+    return { ok: true };
+  }
 
   /** 取某杯酒的所有做法，带上「我点过赞没」「是不是我发的」 */
   function getVariants(recipeId) {
@@ -2397,6 +2481,10 @@
     addMyIngredients: addMyIngredients,
     setRecipeVideo: setRecipeVideo,
     setRecipeImage: setRecipeImage,
+    getVideos: getVideos,
+    videoCount: videoCount,
+    addRecipeVideo: addRecipeVideo,
+    deleteRecipeVideo: deleteRecipeVideo,
     getVariants: getVariants,
     variantCount: variantCount,
     addRecipeVariant: addRecipeVariant,

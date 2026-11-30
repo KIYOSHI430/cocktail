@@ -38,3 +38,6 @@ docs/*.mp4
 .deck-build-pre/
 
 # 图表校验生成的临时工作簿.chart-data-*/
+
+# Office 打开文件时的临时锁文件
+~\$*

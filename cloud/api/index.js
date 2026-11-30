@@ -330,6 +330,7 @@ function rowRecipe(r) {
     id: r.id, name: r.name, en: r.en, alias: r.alias, type: r.type, emoji: r.emoji, color: r.color,
     glass: r.glass, abv: r.abv, desc: r.desc, image: r.image, video: r.video, videoName: r.video_name,
     tags: r.tags || [], ingredients: r.items || [], steps: r.steps || [],
+    videos: r.videos || [],
     variants: r.variants || [],
     py: r.py, initial: r.initial, authorId: r.author_id, author: r.author,
     status: r.status, views: r.views, createdAt: r.created_at
@@ -713,6 +714,48 @@ async function deleteRecipe(payload, token, me) {
 }
 
 /* ---------------- 同一杯酒的其他做法（配方差分） ---------------- */
+
+/** 大家推荐的教学视频：同一杯酒可以挂多条，能嵌入的由前端直接播放 */
+async function addRecipeVideo(payload, token, me) {
+  if (!me) return fail("登录后才能推荐视频");
+  const settings = await getSettings();
+  if (me.role !== "admin" && settings.allowUserVideo === false) return fail("管理员暂时关闭了用户推荐视频");
+  const rec = await dbSelectOne("recipes", [{ col: "id", val: payload.recipeId }]);
+  if (!rec) return fail("配方不存在");
+  const url = String(payload.url || "").trim();
+  if (!/^https?:\/\//i.test(url)) return fail("请填写以 http/https 开头的完整链接");
+  if (url.length > 500) return fail("链接太长了");
+  const title = String(payload.title || "").trim().slice(0, 60) || "教学视频";
+  const list = Array.isArray(rec.videos) ? rec.videos.slice() : [];
+  if (list.length >= 20) return fail("这杯酒的视频已经够多了");
+  if (list.some(function (v) { return v.url === url; })) return fail("这个视频已经有人推荐过了");
+  const wantedId = String(payload.id || "").trim();
+  const video = {
+    id: /^vid-[a-z0-9]+$/i.test(wantedId) ? wantedId : newId("vid"),
+    url: url,
+    title: title,
+    authorId: me.id,
+    author: me.nickname || me.username,
+    createdAt: new Date().toISOString()
+  };
+  list.push(video);
+  await dbUpdate("recipes", rec.id, { videos: list });
+  return ok({ video: video, videos: list });
+}
+
+/** 删自己推荐的视频（管理员可删任何） */
+async function deleteRecipeVideo(payload, token, me) {
+  if (!me) return fail("请先登录");
+  const rec = await dbSelectOne("recipes", [{ col: "id", val: payload.recipeId }]);
+  if (!rec) return fail("配方不存在");
+  const list = Array.isArray(rec.videos) ? rec.videos.slice() : [];
+  const v = list.filter(function (x) { return x.id === payload.videoId; })[0];
+  if (!v) return fail("这个视频不存在");
+  if (me.role !== "admin" && v.authorId !== me.id) return fail("只能删除自己推荐的视频");
+  const next = list.filter(function (x) { return x.id !== payload.videoId; });
+  await dbUpdate("recipes", rec.id, { videos: next });
+  return ok({ deleted: true, videos: next });
+}
 
 /** 用户给某杯酒补充一个自己的做法 */
 async function addRecipeVariant(payload, token, me) {
@@ -1324,6 +1367,8 @@ const HANDLERS = {
   deletePost: deletePost,
   saveRecipe: saveRecipe,
   deleteRecipe: deleteRecipe,
+  addRecipeVideo: addRecipeVideo,
+  deleteRecipeVideo: deleteRecipeVideo,
   addRecipeVariant: addRecipeVariant,
   deleteRecipeVariant: deleteRecipeVariant,
   toggleRecipeVariantLike: toggleRecipeVariantLike,
