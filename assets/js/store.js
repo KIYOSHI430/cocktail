@@ -940,6 +940,42 @@
   function addView(id) {
     var r = getRecipe(id);
     if (r) { r.views = (r.views || 0) + 1; persist(); }
+    recordRecentView(id);
+  }
+
+  /* ---------------- 最近浏览（只存本机，不上云） ---------------- */
+
+  var RECENT_KEY = "cocktail_recent_views";
+
+  function getRecentViews() {
+    try {
+      var raw = localStorage.getItem(RECENT_KEY);
+      var ids = raw ? JSON.parse(raw) : [];
+      if (!Array.isArray(ids)) return [];
+      return ids.filter(function (id) { return !!getRecipe(id); }).slice(0, 8);
+    } catch (e) { return []; }
+  }
+
+  function recordRecentView(id) {
+    if (!id || !getRecipe(id)) return;
+    var ids = getRecentViews().filter(function (x) { return x !== id; });
+    ids.unshift(id);
+    try { localStorage.setItem(RECENT_KEY, JSON.stringify(ids.slice(0, 8))); } catch (e) { /* 忽略 */ }
+  }
+
+  function clearRecentViews() {
+    try { localStorage.removeItem(RECENT_KEY); } catch (e) { /* 忽略 */ }
+  }
+
+  /** 把一批材料合并进「我的材料」，返回新增了几种 */
+  function addMyIngredients(ids) {
+    var current = getMyIngredients();
+    var next = current.slice();
+    (ids || []).forEach(function (id) {
+      if (id && next.indexOf(id) < 0 && getIngredient(id)) next.push(id);
+    });
+    setMyIngredients(next);
+    return next.length - current.length;
   }
 
   /** 任何登录用户都可以给配方补充/修正教学视频（站长可在后台关闭该权限） */
@@ -2356,6 +2392,9 @@
     updateRecipe: updateRecipe,
     deleteRecipe: deleteRecipe,
     addView: addView,
+    getRecentViews: getRecentViews,
+    clearRecentViews: clearRecentViews,
+    addMyIngredients: addMyIngredients,
     setRecipeVideo: setRecipeVideo,
     setRecipeImage: setRecipeImage,
     getVariants: getVariants,

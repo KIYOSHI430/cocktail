@@ -7,7 +7,7 @@
   var toastEl = document.getElementById("toast");
 
   /* 页面级临时状态 */
-  var libFilter = { q: "", type: "all", base: "all", abv: "all", fav: false, onlyMakeable: false, sort: "hot" };
+  var libFilter = { q: "", type: "all", base: "all", abv: "all", fav: false, onlyMakeable: false, sort: "hot", advOpen: false };
   var adminTab = "ingredients";
   var adminCommentQuery = "";
   var adminCommentOnlyHidden = false;
@@ -748,6 +748,27 @@
     });
   }
 
+  /** 最近看过：给回访用户一条「继续上次」的捷径 */
+  function recentViewsHTML() {
+    var ids = Store.getRecentViews();
+    if (ids.length < 2) return "";
+    var items = ids.map(function (id) {
+      var r = Store.getRecipe(id);
+      if (!r) return "";
+      return '<a class="recent-item" href="#/recipe/' + r.id + '">' +
+        '<span class="recent-thumb" style="' + grad(r.color) + '">' +
+          (r.imageThumb
+            ? '<img src="' + esc(r.imageThumb) + '" alt="" loading="lazy" onerror="this.remove()">'
+            : "<i>" + esc(r.emoji || "🍹") + "</i>") +
+        "</span>" +
+        '<span class="recent-name">' + esc(r.name) + "</span></a>";
+    }).join("");
+    return '<section class="panel recent-panel">' +
+      '<div class="panel-head"><div><span class="kicker">继续上次 · RECENT</span><h3>最近看过</h3></div>' +
+      '<button class="link-btn" data-action="recent-clear">清空</button></div>' +
+      '<div class="recent-list">' + items + "</div></section>";
+  }
+
   function renderLibrary() {
     var all = Store.visibleRecipes().filter(function (r) { return r.status === "approved"; });
     var bases = Store.baseSpirits();
@@ -764,6 +785,7 @@
         "</div>" +
       "</section>" +
 
+      recentViewsHTML() +
       '<section class="toolbar filter-bar">' +
         '<input id="libSearch" class="input search" type="search" placeholder="搜索：酒名 / 材料 / 英文名，空格可分隔多个关键词" value="' + esc(libFilter.q) + '">' +
         '<div class="chips">' +
@@ -772,8 +794,9 @@
           chipButton("lib-type", "custom", "特调", libFilter.type) +
           '<button class="chip ' + (libFilter.fav ? "on" : "") + '" data-action="lib-fav">★ 我的收藏</button>' +
           '<button class="chip ' + (libFilter.onlyMakeable ? "on" : "") + '" data-action="lib-makeable">只用我有的材料</button>' +
+          '<button class="chip adv-toggle' + (libFilter.advOpen ? " on" : "") + '" data-action="lib-adv">更多筛选</button>' +
         "</div>" +
-        '<div class="toolbar-right">' +
+        '<div class="toolbar-right adv-filters' + (libFilter.advOpen ? " open" : "") + '" id="libAdv">' +
           '<select id="libBase" class="input select" title="按基酒筛选">' +
             option("all", "全部基酒", libFilter.base) +
             bases.map(function (b) { return option(b.id, b.name + "（" + b.count + "）", libFilter.base); }).join("") +
@@ -881,6 +904,8 @@
             : "") +
           '<div class="detail-actions">' +
             '<button class="btn ' + (Store.isFavorite(r.id) ? "" : "ghost") + '" data-action="toggle-fav" data-id="' + r.id + '">' + (Store.isFavorite(r.id) ? "★ 已收藏" : "☆ 收藏") + "</button>" +
+            '<button class="btn ghost" data-action="own-all" data-id="' + r.id + '">这些材料我都有</button>' +
+            '<button class="btn ghost" data-action="share" data-id="' + r.id + '">分享</button>' +
             (Store.can("suggestVideo") ? '<button class="btn ghost" data-action="add-video" data-id="' + r.id + '">推荐视频</button>' : "") +
             '<button class="btn ghost" data-action="report" data-id="' + r.id + '">勘误</button>' +
             (canDelete ? '<button class="btn ghost danger" data-action="delete-recipe" data-id="' + r.id + '">删除</button>' : "") +
@@ -1288,6 +1313,7 @@
     input.value = "";
     if (scope === "filter") { renderTags(); }
     else { refreshTagPicker(scope); }
+    if (scope === "draft") saveRecipeDraft();
     toast("已添加标签「" + val + "」");
   }
 
@@ -1308,7 +1334,8 @@
               '<button class="chip ' + (matMode === "cat" ? "on" : "") + '" data-action="mat-mode" data-value="cat">按种类</button>' +
               '<button class="chip ' + (matMode === "abc" ? "on" : "") + '" data-action="mat-mode" data-value="abc">按字母</button>' +
             "</div>" +
-            '<div class="chips"><button class="chip" data-action="match-common">常见基酒一键勾选</button>' +
+            '<div class="chips"><button class="chip" data-action="match-preset" data-value="basic">常见基酒</button>' +
+            '<button class="chip" data-action="match-preset" data-value="home">家庭基础酒吧</button>' +
             '<button class="chip" data-action="match-clear">全部清空</button></div>' +
           "</div>" +
           '<div class="selected-bar" id="selectedBar"></div>' +
@@ -1481,6 +1508,42 @@
 
   /* ---------------- 视图四：添加配方 ---------------- */
 
+  /* 配方草稿：用户填一半关掉页面也不丢，14 天内可恢复 */
+  var RECIPE_DRAFT_KEY = "cocktail_recipe_draft";
+
+  function readRecipeDraft() {
+    try {
+      var raw = localStorage.getItem(RECIPE_DRAFT_KEY);
+      if (!raw) return null;
+      var d = JSON.parse(raw);
+      if (!d || typeof d !== "object") return null;
+      if (d.at && Date.now() - d.at > 14 * 86400000) {
+        localStorage.removeItem(RECIPE_DRAFT_KEY);
+        return null;
+      }
+      return d;
+    } catch (e) { return null; }
+  }
+
+  function saveRecipeDraft() {
+    var form = document.getElementById("recipeForm");
+    if (!form) return;
+    var fd = new FormData(form);
+    var data = {
+      name: fd.get("name") || "", en: fd.get("en") || "", type: fd.get("type") || "custom",
+      emoji: fd.get("emoji") || "", glass: fd.get("glass") || "", abv: fd.get("abv") || "",
+      desc: fd.get("desc") || "", steps: fd.get("steps") || "", image: fd.get("image") || "",
+      video: fd.get("video") || "", videoName: fd.get("videoName") || "",
+      ingredients: draft.ingredients || [], tags: draftTags.slice(), at: Date.now()
+    };
+    if (!String(data.name).trim() && !String(data.steps).trim() && !(data.ingredients || []).length) return;
+    try { localStorage.setItem(RECIPE_DRAFT_KEY, JSON.stringify(data)); } catch (e) { /* 忽略 */ }
+  }
+
+  function clearRecipeDraft() {
+    try { localStorage.removeItem(RECIPE_DRAFT_KEY); } catch (e) { /* 忽略 */ }
+  }
+
   function renderNew() {
     var me = Store.currentUser();
     if (!me) {
@@ -1493,29 +1556,40 @@
       return;
     }
     draft.ingredients = draft.ingredients || [];
+    var savedDraft = readRecipeDraft();
+    if (savedDraft) {
+      if (Array.isArray(savedDraft.ingredients)) draft.ingredients = savedDraft.ingredients;
+      if (Array.isArray(savedDraft.tags)) draftTags = savedDraft.tags.slice(0, 10);
+    }
+    var d = savedDraft || {};
 
     view.innerHTML =
       '<section class="page-head"><h1>添加配方</h1><p>配方分「经典鸡尾酒」和「特调」两类，选好材料再写做法，提交后其他用户就能看到了。</p></section>' +
+      (savedDraft
+        ? '<div class="draft-banner"><span>已恢复你上次没写完的配方草稿</span><button type="button" class="link-btn" data-action="draft-clear">清空草稿</button></div>'
+        : "") +
       '<form id="recipeForm" class="panel form" autocomplete="off">' +
         '<div class="row">' +
-          '<label class="field"><span>酒名 *</span><input class="input" name="name" placeholder="例如：青提气泡特调" required></label>' +
-          '<label class="field"><span>英文名</span><input class="input" name="en" placeholder="例如：Green Grape Tonic"></label>' +
+          '<label class="field"><span>酒名 *</span><input class="input" name="name" value="' + esc(d.name || "") + '" placeholder="例如：青提气泡特调" required></label>' +
+          '<label class="field"><span>英文名</span><input class="input" name="en" value="' + esc(d.en || "") + '" placeholder="例如：Green Grape Tonic"></label>' +
         "</div>" +
         '<div class="row">' +
-          '<label class="field"><span>类型 *</span><select class="input" name="type"><option value="classic">经典鸡尾酒</option><option value="custom" selected>特调</option></select></label>' +
-          '<label class="field"><span>图标 emoji<em class="opt">选填</em></span><input class="input" name="emoji" placeholder="留空就自动挑一个" maxlength="4"></label>' +
-          '<label class="field"><span>杯型</span><input class="input" name="glass" placeholder="高球杯 / 马天尼杯"></label>' +
-          '<label class="field"><span>酒感</span><input class="input" name="abv" placeholder="低 / 中 / 高"></label>' +
+          '<label class="field"><span>类型 *</span><select class="input" name="type"><option value="classic"' + (d.type === "classic" ? " selected" : "") + '>经典鸡尾酒</option><option value="custom"' + (d.type !== "classic" ? " selected" : "") + '>特调</option></select></label>' +
+          '<label class="field"><span>图标 emoji<em class="opt">选填</em></span><input class="input" name="emoji" value="' + esc(d.emoji || "") + '" placeholder="留空就自动挑一个" maxlength="4"></label>' +
+          '<label class="field"><span>杯型<em class="opt">选填</em></span><input class="input" name="glass" value="' + esc(d.glass || "") + '" placeholder="高球杯 / 马天尼杯"></label>' +
+          '<label class="field"><span>酒感<em class="opt">选填</em></span><input class="input" name="abv" value="' + esc(d.abv || "") + '" placeholder="低 / 中 / 高"></label>' +
         "</div>" +
-        '<label class="field"><span>一句话介绍</span><textarea class="input" name="desc" rows="2" placeholder="这杯酒什么味道？适合什么场合？"></textarea></label>' +
+        '<label class="field"><span>一句话介绍<em class="opt">选填</em></span><textarea class="input" name="desc" rows="2" placeholder="这杯酒什么味道？适合什么场合？">' + esc(d.desc || "") + "</textarea></label>" +
 
-        '<h3 class="form-title">配方图片 <span class="mute-text">（必填，建议 4:3 或 1:1，越好看越有人点）</span></h3>' +
+        '<h3 class="form-title">配方图片 <span class="mute-text">（选填，建议 4:3 或 1:1，越好看越有人点）</span></h3>' +
         '<div class="upload-row">' +
-          '<div class="img-preview" id="draftImgPreview"><span class="mute-text">还没有图片</span></div>' +
+          '<div class="img-preview" id="draftImgPreview">' +
+            (d.image ? '<img src="' + esc(d.image) + '" alt="">' : '<span class="mute-text">还没有图片</span>') +
+          "</div>" +
           '<div class="upload-tools">' +
             '<input class="input" type="file" id="draftImgFile" accept="image/*">' +
-            '<input class="input" name="image" id="draftImgUrl" placeholder="或者粘贴一个图片链接 https://...">' +
-            '<span class="mute-text">上传的图会自动压缩到 1000px 以内；没有照片也可以先用 emoji 卡片。</span>' +
+            '<input class="input" name="image" id="draftImgUrl" value="' + esc(d.image || "") + '" placeholder="或者粘贴一个图片链接 https://...">' +
+            '<span class="mute-text">没有照片也可以直接发布，会用 emoji + 渐变卡片显示，之后再换图也行。</span>' +
           "</div>" +
         "</div>" +
 
@@ -1532,15 +1606,15 @@
         '<ul id="selectedList" class="selected-list"></ul>' +
 
         '<h3 class="form-title">做法步骤 <span class="mute-text">（一行一步）</span></h3>' +
-        '<textarea class="input" name="steps" rows="5" placeholder="高球杯加满冰&#10;倒入金酒 30ml&#10;苏打水补满，轻搅"></textarea>' +
+        '<textarea class="input" name="steps" rows="5" placeholder="高球杯加满冰&#10;倒入金酒 30ml&#10;苏打水补满，轻搅">' + esc(d.steps || "") + "</textarea>" +
 
         '<h3 class="form-title">口味标签 <span class="mute-text">（至少选 1 个，最多 8 个，也可以自己写）</span></h3>' +
         '<div id="draftTagPicker">' + tagPickerHTML("draft", draftTags) + "</div>" +
 
         '<h3 class="form-title">教学视频（选填，也欢迎给已有配方推荐视频）</h3>' +
         '<div class="row">' +
-          '<label class="field"><span>视频链接</span><input class="input" name="video" placeholder="https://..."></label>' +
-          '<label class="field"><span>视频标题</span><input class="input" name="videoName" placeholder="例如：B 站 · 3 分钟学会"></label>' +
+          '<label class="field"><span>视频链接</span><input class="input" name="video" value="' + esc(d.video || "") + '" placeholder="https://..."></label>' +
+          '<label class="field"><span>视频标题</span><input class="input" name="videoName" value="' + esc(d.videoName || "") + '" placeholder="例如：B 站 · 3 分钟学会"></label>' +
         "</div>" +
         '<div class="form-foot"><button class="btn" type="submit">发布配方</button>' +
         '<span class="mute-text">' + (Store.getSettings().needReview && me.role !== "admin" ? "提交后需管理员审核通过才公开" : "提交后立即公开") +
@@ -1603,7 +1677,7 @@
     if (!draft.ingredients.length) { toast("至少要加一种材料"); return; }
     if (!steps.length) { toast("请把调酒步骤写一下（一行一步）"); return; }
     if (!draftTags.length) { toast("至少选一个口味标签"); return; }
-    if (!image) { toast("请上传一张配方图片，或贴一个图片链接"); return; }
+    // 图片改成选填：没有图也能发布，前端会用 emoji + 渐变卡片兜底
     // emoji 选填：没填就用第一个材料的图标，再不行用默认酒杯
     var emoji = String(fd.get("emoji") || "").trim();
     if (!emoji) {
@@ -1618,6 +1692,7 @@
       image: image, tags: draftTags.slice()
     });
     if (!res.ok) { toast(res.msg); return; }
+    clearRecipeDraft();
     toast(res.needReview ? "已提交，等待管理员审核" : "发布成功，谢谢分享！");
     draft = { ingredients: [], search: "", cat: "全部" };
     draftTags = [];
@@ -2477,6 +2552,32 @@
         render();
         break;
       }
+      case "own-all": {
+        var recOwn = Store.getRecipe(id);
+        if (!recOwn) break;
+        var ownedIds = (recOwn.ingredients || []).filter(function (x) {
+          var ing = Store.getIngredient(x.id);
+          return ing && !ing.basic;
+        }).map(function (x) { return x.id; });
+        var added = Store.addMyIngredients(ownedIds);
+        toast(added
+          ? "已把 " + added + " 种材料加入「我有啥」，去那里看看能多调几杯"
+          : "这些材料已经都在你的清单里了");
+        break;
+      }
+      case "share": {
+        var shareRec = Store.getRecipe(id);
+        var shareUrl = location.origin + location.pathname + "#/recipe/" + id;
+        if (typeof navigator !== "undefined" && navigator.share) {
+          navigator.share({ title: (shareRec ? shareRec.name : "鸡尾酒法典"), url: shareUrl }).catch(function () {});
+        } else if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(shareUrl).then(function () { toast("链接已复制，发给朋友吧"); },
+            function () { toast(shareUrl); });
+        } else {
+          toast(shareUrl);
+        }
+        break;
+      }
 
       /* 配方库筛选 */
       case "lib-type": libFilter.type = value; renderLibrary(); break;
@@ -2498,6 +2599,7 @@
         else arr.push(value);
         if (scope === "filter") { renderTags(); }
         else { refreshTagPicker(scope); }
+        if (scope === "draft") saveRecipeDraft();
         break;
       }
       case "add-custom-tag": addCustomTag(el.getAttribute("data-scope") || "draft"); break;
@@ -2510,6 +2612,14 @@
         break;
       }
       case "lib-fav": libFilter.fav = !libFilter.fav; renderLibrary(); break;
+      case "lib-adv": {
+        libFilter.advOpen = !libFilter.advOpen;
+        var adv = document.getElementById("libAdv");
+        if (adv) adv.classList.toggle("open", libFilter.advOpen);
+        el.classList.toggle("on", libFilter.advOpen);
+        break;
+      }
+      case "recent-clear": Store.clearRecentViews(); renderLibrary(); toast("已清空最近浏览"); break;
       case "lib-makeable": {
         if (!Store.getMyIngredients().length) { toast("先去「我有啥」勾选材料"); go("#/match"); return; }
         libFilter.onlyMakeable = !libFilter.onlyMakeable;
@@ -2518,7 +2628,7 @@
         break;
       }
       case "lib-reset": {
-        libFilter = { q: "", type: "all", base: "all", abv: "all", fav: false, onlyMakeable: false, sort: "hot" };
+        libFilter = { q: "", type: "all", base: "all", abv: "all", fav: false, onlyMakeable: false, sort: "hot", advOpen: false };
         renderLibrary();
         break;
       }
@@ -2618,13 +2728,16 @@
         renderMatchResults();
         break;
       }
-      case "match-common": {
-        var common = ["gin", "vodka", "white-rum", "tequila", "bourbon", "lime-juice", "lemon-juice",
-          "orange-juice", "simple-syrup", "soda-water", "tonic", "cola", "mint"];
-        var have = Store.getMyIngredients();
-        common.forEach(function (cid) { if (have.indexOf(cid) < 0) have.push(cid); });
-        Store.setMyIngredients(have);
+      case "match-preset": {
+        var presets = {
+          basic: ["gin", "vodka", "white-rum", "tequila", "bourbon", "rye", "scotch", "brandy"],
+          home: ["gin", "vodka", "white-rum", "dark-rum", "tequila", "bourbon",
+            "lime-juice", "lemon-juice", "orange-juice", "simple-syrup",
+            "soda-water", "tonic", "cola", "ginger-beer", "mint", "ice"]
+        };
+        var addedCount = Store.addMyIngredients(presets[value] || presets.basic);
         renderMatch();
+        toast(addedCount ? "已加入 " + addedCount + " 种材料" : "这些材料已经在你的清单里了");
         break;
       }
 
@@ -2636,6 +2749,7 @@
         else draft.ingredients.push({ id: id, amount: "", optional: false });
         el.classList.toggle("on");
         renderSelectedList();
+        saveRecipeDraft();
         break;
       }
       case "draft-remove-ing": {
@@ -2646,6 +2760,15 @@
           if (chipEl) chipEl.classList.remove("on");
         }
         renderSelectedList();
+        saveRecipeDraft();
+        break;
+      }
+      case "draft-clear": {
+        clearRecipeDraft();
+        draft = { ingredients: [], search: "", cat: "全部" };
+        draftTags = [];
+        renderNew();
+        toast("草稿已清空");
         break;
       }
 
@@ -2982,6 +3105,8 @@
       var pbox = document.getElementById("adminPostList");
       if (pbox) pbox.innerHTML = adminPostListHTML();
     }
+    // 添加配方：任何输入都自动存一份草稿
+    if (t.closest && t.closest("#recipeForm")) saveRecipeDraft();
   });
 
   document.addEventListener("change", function (e) {
@@ -2990,6 +3115,7 @@
     else if (t.id === "libBase") { libFilter.base = t.value; refreshLibrary(); }
     else if (t.id === "libAbv") { libFilter.abv = t.value; refreshLibrary(); }
     else if (t.id === "ingCat") { syncSelectedInputs(); draft.cat = t.value; renderIngredientPicker(); }
+    else if (t.closest && t.closest("#recipeForm")) saveRecipeDraft();
     else if (t.id === "cmtHidden") {
       adminCommentOnlyHidden = t.checked;
       var box = document.getElementById("adminCommentList");
@@ -3019,6 +3145,7 @@
         var dpv = document.getElementById("draftImgPreview");
         if (urlField) urlField.value = dataUrl;
         if (dpv) dpv.innerHTML = '<img src="' + dataUrl + '" alt="">';
+        saveRecipeDraft();
         toast("图片已压缩好了");
       });
     } else if (t.id === "importFile" && t.files && t.files[0]) {

@@ -29,6 +29,10 @@ cocktail-static.zip
 .deck-build/
 .codex-finalizer/
 .deck-build-progress/
+.deck-build-ux/
+
+# 本地视频导出（体积大，不进仓库）
+docs/*.mp4
 
 # 立项说明 PPT 的构建目录
 .deck-build-pre/
