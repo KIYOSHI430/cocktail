@@ -1223,8 +1223,14 @@
 
   function setMyIngredients(ids) {
     var me = currentUser();
-    if (me) { me.myIngredients = ids.slice(); }
-    else { state.guestIngredients = ids.slice(); }
+    if (me) {
+      me.myIngredients = ids.slice();
+      persist();
+      // 同步到云端：换设备、或从另一个网址登录后，勾过的材料还在
+      cloudSync("updateProfile", { myIngredients: ids.slice() });
+      return;
+    }
+    state.guestIngredients = ids.slice();
     persist();
   }
 
